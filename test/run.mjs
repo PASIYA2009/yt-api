@@ -1,0 +1,40 @@
+// Offline test with a fake yt-dlp: node test/run.mjs
+import { spawn } from 'node:child_process';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+const dir = path.dirname(fileURLToPath(import.meta.url));
+const PORT = 18733, SECRET = 'test-secret-123456', B = `http://127.0.0.1:${PORT}`;
+const srv = spawn('node', [path.join(dir, '../src/server.js')], { env: { ...process.env, PORT, SHARED_SECRET: SECRET, YTDLP_BIN: path.join(dir, 'fake-ytdlp.sh'), PUBLIC_URL: B }, stdio: ['ignore', 'inherit', 'inherit'] });
+let fail = 0; const ok = (n, c) => { console.log((c ? 'PASS ' : 'FAIL ') + n); if (!c) fail++; };
+const post = (p, body, key = SECRET) => fetch(B + p, { method: 'POST', headers: { 'content-type': 'application/json', 'x-api-key': key }, body: JSON.stringify(body) }).then(async (r) => ({ s: r.status, j: await r.json() }));
+await new Promise((r) => setTimeout(r, 800));
+const U = 'https://youtu.be/dQw4w9WgXcQ';
+try {
+  ok('health', (await (await fetch(B + '/health')).json()).ok === true);
+  ok('wrong key = 401', (await post('/v1/youtube/download', { url: U }, 'nope')).s === 401);
+  ok('non-youtube url = 400', (await post('/v1/youtube/download', { url: 'https://example.com/x' })).s === 400);
+  let r = await post('/v1/youtube/download', { url: U, quality: '360' });
+  ok('download 360p', r.s === 200 && r.j.success && r.j.download.quality === '360p' && r.j.download.url.startsWith(B + '/dl?t='));
+  ok('qualities list (up to 1080, no 2160)', r.j.qualities.map((q) => q.height).join() === '144,360,720,1080');
+  const f = await fetch(r.j.download.url);
+  ok('file streams as mp4', f.status === 200 && f.headers.get('content-type') === 'video/mp4' && (await f.arrayBuffer()).byteLength === 2048);
+  ok('sinhala filename header', /filename\*=UTF-8''/.test(f.headers.get('content-disposition')));
+  r = await post('/v1/youtube/download', { url: U, type: 'audio' });
+  const a = await fetch(r.j.download.url);
+  ok('audio mp3', r.j.download.ext === 'mp3' && a.headers.get('content-type') === 'audio/mpeg');
+  r = await post('/v1/youtube/download', { url: U, quality: '480' });
+  ok('missing quality = 404', r.s === 404);
+  r = await post('/v1/youtube/quality', { url: U });
+  ok('quality endpoint', r.j.qualities.length === 4 && r.j.audio.url);
+  r = await post('/v1/youtube/hd', { url: U });
+  ok('hd best = 1080p', r.j.best.height === 1080);
+  r = await post('/v1/youtube/search', { query: 'test', limit: 2 });
+  ok('search', r.j.results.length === 2 && r.j.results[0].number === 1);
+  r = await post('/v1/youtube/details', { url: U });
+  ok('details', r.j.info.title.includes('title') && r.j.info.duration === 212);
+  r = await post('/v1/youtube/download', { url: 'https://youtu.be/privateid01' });
+  ok('private video = 404', r.s === 404);
+  ok('tampered token rejected', (await fetch(B + '/dl?t=' + (await post('/v1/youtube/download', { url: U })).j.download.url.split('t=')[1].replace(/.$/, 'x'))).status === 403);
+  ok('no token rejected', (await fetch(B + '/dl')).status === 403);
+} finally { srv.kill(); }
+console.log(fail ? `\n${fail} FAILED` : '\nALL PASSED'); process.exit(fail ? 1 : 0);

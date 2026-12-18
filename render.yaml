@@ -1,0 +1,11 @@
+services:
+  - type: web
+    name: pasiya-yt-server
+    runtime: docker
+    plan: free
+    healthCheckPath: /health
+    envVars:
+      - key: SHARED_SECRET
+        generateValue: true
+      - key: YOUTUBE_COOKIES_B64
+        sync: false
